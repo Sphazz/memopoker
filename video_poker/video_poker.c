@@ -701,9 +701,13 @@ static gm_plugin_result_t create_ui(video_poker_t *self)
     /* Bottom controls hint */
     self->help_label = self->ui->label_create(self->root);
     if (self->help_label == NULL) return GM_PLUGIN_ENOMEM;
+    self->ui->obj_set_size(self->help_label, usable_w, FOOTER_H);
+    self->ui->label_set_long_mode(self->help_label, GM_PLUGIN_LVGL_LABEL_CLIP);
     self->ui->label_set_text(self->help_label,
-                             "HEAD L/R: SELECT   NOD UP: HOLD/DEAL   HOLD BTN: EXIT");
+                             "L/R: SELECT  NOD UP: HOLD/DEAL  HOLD: EXIT");
     set_style(self, self->help_label, GM_PLUGIN_LVGL_STYLE_TEXT_COLOR, col(0x88U));
+    set_style(self, self->help_label, GM_PLUGIN_LVGL_STYLE_TEXT_ALIGN,
+              num(GM_PLUGIN_LVGL_TEXT_ALIGN_CENTER));
     self->ui->obj_align(self->help_label, GM_PLUGIN_LVGL_ALIGN_BOTTOM_MID, 0, -4);
 
     /* Long-press exit progress arc */
