@@ -50,6 +50,7 @@ typedef struct {
     uint8_t hand[VP_HAND_SIZE];
     bool held[VP_HAND_SIZE];
     uint8_t cursor; /* 0..4 cards, 5=Deal, 6=+5, 7=-5, 8=MAX, 9=MIN */
+    uint8_t deal_return_card; /* Card (0 or 4) to return to when leaving DEAL */
     vp_phase_t phase;
     vp_hand_rank_t current_rank;
     uint32_t bet;
@@ -242,6 +243,7 @@ static inline void vp_init(vp_state_t *state, uint32_t seed)
     state->last_win = 0U;
     state->total_won = 0U;
     state->cursor = VP_SLOT_DEAL;
+    state->deal_return_card = VP_HAND_SIZE - 1U;
     state->phase = VP_PHASE_READY;
     state->current_rank = VP_HAND_NONE;
     state->deck_pos = 0U;
@@ -253,10 +255,35 @@ static inline void vp_init(vp_state_t *state, uint32_t seed)
 
 static inline void vp_move_cursor(vp_state_t *state, int8_t delta)
 {
-    int16_t next = (int16_t)state->cursor + (int16_t)delta;
-    if (next < 0) next = 0;
-    if (next >= (int16_t)VP_SLOT_COUNT) next = (int16_t)(VP_SLOT_COUNT - 1U);
-    state->cursor = (uint8_t)next;
+    int8_t step;
+    int8_t count;
+    if (delta == 0) return;
+    step = delta > 0 ? 1 : -1;
+    count = delta > 0 ? delta : (int8_t)(-delta);
+
+    while (count-- > 0) {
+        if (step < 0) {
+            if (state->cursor == 0U) {
+                /* First card + left -> jump to DEAL and remember first card. */
+                state->deal_return_card = 0U;
+                state->cursor = VP_SLOT_DEAL;
+            } else if (state->cursor == VP_SLOT_DEAL) {
+                /* Leaving DEAL to the left returns to whichever edge card entered it. */
+                state->cursor = state->deal_return_card < VP_HAND_SIZE
+                    ? state->deal_return_card : (uint8_t)(VP_HAND_SIZE - 1U);
+            } else {
+                state->cursor--;
+            }
+        } else {
+            if (state->cursor == VP_HAND_SIZE - 1U) {
+                /* Last card + right -> jump to DEAL and remember last card. */
+                state->deal_return_card = VP_HAND_SIZE - 1U;
+                state->cursor = VP_SLOT_DEAL;
+            } else if (state->cursor + 1U < VP_SLOT_COUNT) {
+                state->cursor++;
+            }
+        }
+    }
 }
 
 static inline bool vp_adjust_bet(vp_state_t *state, uint8_t slot)
