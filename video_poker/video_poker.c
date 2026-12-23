@@ -26,7 +26,7 @@ static example_call_ui_t s_call_ui;
 #define CARD_GAP 8
 #define ACTION_GAP 6
 #define ACTION_BTN_COUNT 5U /* DEAL, +5, -5, MAX, MIN */
-#define HOLD_BADGE_GAP 3
+#define HOLD_BADGE_GAP 2
 #define SELECTED_LIFT_Y 6
 #define MIN_CARD_W 48
 #define MIN_CARD_H 76
@@ -338,7 +338,7 @@ static void render_cards_and_actions(video_poker_t *self)
     if (p->cursor < VP_HAND_SIZE) {
         self->ui->obj_set_size(self->cursor_label, self->card_w, self->cursor_h);
         self->ui->obj_set_pos(self->cursor_label, card_x(self, p->cursor),
-                              (int16_t)(self->card_y + self->card_h + 1));
+                              (int16_t)(self->card_y + self->card_h));
         self->ui->label_set_text(self->cursor_label, "^");
         self->ui->obj_clear_flag(self->cursor_label, GM_PLUGIN_LVGL_FLAG_HIDDEN);
     } else {
@@ -631,18 +631,19 @@ static gm_plugin_result_t create_ui(video_poker_t *self)
                               CARD_GAP * (int16_t)(VP_HAND_SIZE - 1U));
     self->cards_left = (int16_t)((self->screen_w - total_cards_w) / 2);
 
-    /* Compute vertical geometry from measured font height so nothing clips */
+    /* Compute vertical geometry from measured font height while keeping cards large */
     self->top_bar_h = (int16_t)(font_h + 14);
     self->hold_top = (int16_t)(TOP_BAR_Y + self->top_bar_h + 2);
-    min_hold_h = (int16_t)(font_h + 6); /* >= 3px padding top & bottom */
+    min_hold_h = (int16_t)(font_h > 22 ? font_h - 6 : 16); /* Tighter top/bottom HOLD box */
     footer_h = (int16_t)(font_h + 4);
     self->action_h = (int16_t)(font_h + 14);
-    self->cursor_h = (int16_t)(font_h > 18 ? font_h : 18);
+    self->cursor_h = (int16_t)(font_h / 2);
+    if (self->cursor_h < 10) self->cursor_h = 10;
 
     self->action_y = (int16_t)(self->screen_h - footer_h - self->action_h - 4);
     play_top = (int16_t)(self->hold_top + min_hold_h + HOLD_BADGE_GAP +
                          SELECTED_LIFT_Y);
-    play_bottom = (int16_t)(self->action_y - self->cursor_h - 2);
+    play_bottom = (int16_t)(self->action_y - self->cursor_h - 1);
     play_h = (int16_t)(play_bottom - play_top);
     if (play_h < MIN_CARD_H) return GM_PLUGIN_ENOTSUP;
     self->card_h = play_h;
