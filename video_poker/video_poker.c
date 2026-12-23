@@ -22,15 +22,13 @@ static example_call_ui_t s_call_ui;
 
 /* Layout margins and minimum usable bounds. */
 #define SIDE_MARGIN 10
-#define TOP_BAR_Y 6
-#define TOP_BAR_H 48
-#define FOOTER_H 26
-#define SLOT_GAP 8
-#define HOLD_BADGE_H 20
-#define HOLD_BADGE_GAP 4
-#define CURSOR_H 20
-#define SELECTED_LIFT_Y 8
-#define MIN_SLOT_W 44
+#define TOP_BAR_Y 4
+#define CARD_GAP 8
+#define ACTION_GAP 6
+#define ACTION_BTN_COUNT 5U /* DEAL, +5, -5, MAX, MIN */
+#define HOLD_BADGE_GAP 3
+#define SELECTED_LIFT_Y 6
+#define MIN_CARD_W 48
 #define MIN_CARD_H 76
 
 typedef enum {
@@ -64,10 +62,10 @@ typedef struct {
     gm_plugin_lvgl_obj_t *card_suit_images[VP_HAND_SIZE];
     gm_plugin_lvgl_obj_t *card_bottom_labels[VP_HAND_SIZE];
 
-    /* 6th slot: DEAL button */
-    gm_plugin_lvgl_obj_t *deal_btn;
-    gm_plugin_lvgl_obj_t *deal_title;
-    gm_plugin_lvgl_obj_t *deal_sub;
+    /* Bottom action row: Deal + BET: # +5 -5 MAX MIN */
+    gm_plugin_lvgl_obj_t *bet_label;
+    gm_plugin_lvgl_obj_t *action_btns[ACTION_BTN_COUNT];
+    gm_plugin_lvgl_obj_t *action_labels[ACTION_BTN_COUNT];
 
     /* Cursor indicator, footer, and long-press exit arc */
     gm_plugin_lvgl_obj_t *cursor_label;
@@ -77,12 +75,17 @@ typedef struct {
     /* Computed geometry from host->display_get_info() */
     int16_t screen_w;
     int16_t screen_h;
-    int16_t slot_w;
+    int16_t top_bar_h;
+    int16_t hold_top;
+    int16_t card_w;
     int16_t card_h;
     int16_t card_y;
-    int16_t deal_h;
-    int16_t deal_y;
-    int16_t slots_left;
+    int16_t cards_left;
+    int16_t cursor_h;
+    int16_t action_y;
+    int16_t action_h;
+    int16_t action_x[ACTION_BTN_COUNT];
+    int16_t action_w[ACTION_BTN_COUNT];
 
     /* Game state */
     vp_state_t poker;
@@ -144,9 +147,9 @@ static uint32_t gather_entropy(video_poker_t *self)
     return seed;
 }
 
-static int16_t slot_x(const video_poker_t *self, uint8_t slot)
+static int16_t card_x(const video_poker_t *self, uint8_t index)
 {
-    return (int16_t)(self->slots_left + (int16_t)slot * (self->slot_w + SLOT_GAP));
+    return (int16_t)(self->cards_left + (int16_t)index * (self->card_w + CARD_GAP));
 }
 
 static void render_top_bar(video_poker_t *self)
@@ -171,12 +174,11 @@ static void render_top_bar(video_poker_t *self)
 
     if (p->phase == VP_PHASE_READY) {
         self->libc->snprintf(right_text, sizeof(right_text),
-                             "BET %u  -  SELECT DEAL",
-                             (unsigned int)VP_BET_AMOUNT);
+                             "SELECT DEAL TO PLAY");
         right_color = 0xC0U;
     } else if (p->phase == VP_PHASE_HOLD) {
         if (p->current_rank != VP_HAND_NONE) {
-            uint32_t preview = vp_payout_for_rank(p->current_rank, VP_BET_AMOUNT);
+            uint32_t preview = vp_payout_for_rank(p->current_rank, p->bet);
             self->libc->snprintf(right_text, sizeof(right_text),
                                  "%s (+%u)",
                                  vp_hand_name(p->current_rank),
@@ -184,8 +186,7 @@ static void render_top_bar(video_poker_t *self)
             right_color = 0xFFU;
         } else {
             self->libc->snprintf(right_text, sizeof(right_text),
-                                 "BET %u  -  HOLD OR DEAL",
-                                 (unsigned int)VP_BET_AMOUNT);
+                                 "HOLD CARDS OR DEAL");
             right_color = 0xA0U;
         }
     } else {
@@ -208,16 +209,16 @@ static void render_top_bar(video_poker_t *self)
               col(right_color));
 }
 
-static void render_cards_and_deal(video_poker_t *self)
+static void render_cards_and_actions(video_poker_t *self)
 {
     const vp_state_t *p = &self->poker;
+    char bet_text[16];
     uint8_t i;
-    int16_t cx;
 
     for (i = 0U; i < VP_HAND_SIZE; ++i) {
         bool selected = (p->cursor == i);
         bool held = (p->phase == VP_PHASE_HOLD && p->held[i]);
-        int16_t x = slot_x(self, i);
+        int16_t x = card_x(self, i);
         int16_t y = selected ? (int16_t)(self->card_y - SELECTED_LIFT_Y)
                              : self->card_y;
         uint8_t fill = 0x10U;
@@ -241,9 +242,14 @@ static void render_cards_and_deal(video_poker_t *self)
         self->ui->obj_set_pos(self->cards[i], x, y);
         style_box(self, self->cards[i], fill, border_c, border_w, 6U);
 
-        /* HOLD badge above the card */
-        self->ui->obj_set_pos(self->hold_badges[i], x,
-                              (int16_t)(y - HOLD_BADGE_H - HOLD_BADGE_GAP));
+        /* HOLD badge above the card: spans from top menu bar to card top */
+        {
+            int16_t badge_h = (int16_t)((y - HOLD_BADGE_GAP) - self->hold_top);
+            if (badge_h < 12) badge_h = 12;
+            self->ui->obj_set_pos(self->hold_badges[i], x, self->hold_top);
+            self->ui->obj_set_size(self->hold_badges[i], self->card_w, badge_h);
+            self->ui->obj_align(self->hold_labels[i], GM_PLUGIN_LVGL_ALIGN_CENTER, 0, 0);
+        }
         if (held) {
             self->ui->obj_clear_flag(self->hold_badges[i],
                                      GM_PLUGIN_LVGL_FLAG_HIDDEN);
@@ -296,38 +302,54 @@ static void render_cards_and_deal(video_poker_t *self)
         }
     }
 
-    /* DEAL button (slot 5, rightmost) */
-    {
-        bool deal_selected = (p->cursor == VP_SLOT_DEAL);
-        int16_t dx = slot_x(self, VP_SLOT_DEAL);
-        int16_t dy = deal_selected ? (int16_t)(self->deal_y - SELECTED_LIFT_Y)
-                                   : self->deal_y;
-        uint8_t fill = deal_selected ? 0xE0U : 0x20U;
-        uint8_t text_c = deal_selected ? 0x00U : 0xFFU;
-        uint8_t border_c = deal_selected ? 0xFFU : 0x90U;
-        uint8_t border_w = deal_selected ? 4U : 2U;
+    /* BET: # label */
+    self->libc->snprintf(bet_text, sizeof(bet_text), "BET: %u",
+                         (unsigned int)p->bet);
+    self->ui->label_set_text(self->bet_label, bet_text);
 
-        self->ui->obj_set_pos(self->deal_btn, dx, dy);
-        style_box(self, self->deal_btn, fill, border_c, border_w, 8U);
-        set_style(self, self->deal_title, GM_PLUGIN_LVGL_STYLE_TEXT_COLOR,
+    /* Action row buttons: [0]=Deal (slot 5), [1..4]=+5,-5,MAX,MIN (slots 6..9) */
+    for (i = 0U; i < ACTION_BTN_COUNT; ++i) {
+        uint8_t slot = (uint8_t)(VP_SLOT_DEAL + i);
+        bool selected = (p->cursor == slot);
+        bool locked = (i > 0U && p->phase == VP_PHASE_HOLD);
+        uint8_t fill = 0x20U;
+        uint8_t border_c = 0x90U;
+        uint8_t border_w = 2U;
+        uint8_t text_c = 0xFFU;
+
+        if (selected) {
+            fill = locked ? 0x50U : 0xE0U;
+            border_c = 0xFFU;
+            border_w = 4U;
+            text_c = locked ? 0xFFU : 0x00U;
+        } else if (locked) {
+            fill = 0x10U;
+            border_c = 0x48U;
+            border_w = 1U;
+            text_c = 0x70U;
+        }
+
+        style_box(self, self->action_btns[i], fill, border_c, border_w, 6U);
+        set_style(self, self->action_labels[i], GM_PLUGIN_LVGL_STYLE_TEXT_COLOR,
                   col(text_c));
-        set_style(self, self->deal_sub, GM_PLUGIN_LVGL_STYLE_TEXT_COLOR,
-                  col(deal_selected ? 0x20U : 0xB0U));
-        self->ui->label_set_text(self->deal_title, "DEAL");
-        self->ui->label_set_text(self->deal_sub,
-                                 p->phase == VP_PHASE_HOLD ? "DRAW" : "NEW");
     }
 
-    /* Selection arrow under the active slot */
-    cx = slot_x(self, p->cursor);
-    self->ui->obj_set_pos(self->cursor_label, cx,
-                          (int16_t)(self->card_y + self->card_h + 4));
+    /* Selection arrow below cards only; hide when selecting DEAL or bet buttons */
+    if (p->cursor < VP_HAND_SIZE) {
+        self->ui->obj_set_size(self->cursor_label, self->card_w, self->cursor_h);
+        self->ui->obj_set_pos(self->cursor_label, card_x(self, p->cursor),
+                              (int16_t)(self->card_y + self->card_h + 1));
+        self->ui->label_set_text(self->cursor_label, "^");
+        self->ui->obj_clear_flag(self->cursor_label, GM_PLUGIN_LVGL_FLAG_HIDDEN);
+    } else {
+        self->ui->obj_add_flag(self->cursor_label, GM_PLUGIN_LVGL_FLAG_HIDDEN);
+    }
 }
 
 static void render_all(video_poker_t *self)
 {
     render_top_bar(self);
-    render_cards_and_deal(self);
+    render_cards_and_actions(self);
 }
 
 static void handle_move(video_poker_t *self, int8_t delta)
@@ -335,7 +357,7 @@ static void handle_move(video_poker_t *self, int8_t delta)
     uint8_t before = self->poker.cursor;
     vp_move_cursor(&self->poker, delta);
     if (self->poker.cursor != before) {
-        render_cards_and_deal(self);
+        render_cards_and_actions(self);
     }
 }
 
@@ -523,24 +545,66 @@ static void clear_ui_pointers(video_poker_t *self)
         self->card_suit_images[i] = NULL;
         self->card_bottom_labels[i] = NULL;
     }
-    self->deal_btn = NULL;
-    self->deal_title = NULL;
-    self->deal_sub = NULL;
+    self->bet_label = NULL;
+    for (i = 0U; i < ACTION_BTN_COUNT; ++i) {
+        self->action_btns[i] = NULL;
+        self->action_labels[i] = NULL;
+    }
     self->cursor_label = NULL;
     self->help_label = NULL;
     self->exit_arc = NULL;
 }
 
+static const char *choose_footer_text(video_poker_t *self, int16_t max_w)
+{
+    static const char *const k_candidates[] = {
+        "L/R: MOVE   NOD UP: SELECT   HOLD: EXIT",
+        "L/R: MOVE  NOD UP: OK  HOLD: EXIT",
+        "L/R: MOVE  UP: OK  HOLD: EXIT",
+        "L/R  UP: OK  HOLD: EXIT"
+    };
+    uint8_t i;
+    if (self->ui->text_get_size == NULL || self->ui->font_default == NULL) {
+        return k_candidates[2];
+    }
+    for (i = 0U; i < (uint8_t)(sizeof(k_candidates) / sizeof(k_candidates[0])); ++i) {
+        gm_plugin_lvgl_point_t sz = {0, 0};
+        self->ui->text_get_size(&sz, k_candidates[i], self->ui->font_default,
+                                0, 0, 2000, GM_PLUGIN_LVGL_TEXT_FLAG_NONE);
+        if (sz.x <= max_w) {
+            return k_candidates[i];
+        }
+    }
+    return k_candidates[3];
+}
+
 static gm_plugin_result_t create_ui(video_poker_t *self)
 {
+    static const char *const k_action_names[ACTION_BTN_COUNT] = {
+        "DEAL", "+5", "-5", "MAX", "MIN"
+    };
+    /* Proportional weights across the action row: DEAL, BET label, +5, -5, MAX, MIN */
+    static const uint16_t k_btn_weights[ACTION_BTN_COUNT] = {
+        112U, 72U, 72U, 88U, 88U
+    };
+    const uint16_t bet_label_weight = 112U;
+    const uint16_t total_weight = 112U + 112U + 72U + 72U + 88U + 88U;
+
     gm_plugin_display_info_t display;
     gm_plugin_lvgl_obj_t *host_root = self->ui->root_get();
+    gm_plugin_lvgl_style_value_t default_font = {0};
     gm_plugin_lvgl_style_value_t large_font = {0};
+    int16_t font_h = 22;
+    int16_t min_hold_h;
+    int16_t footer_h;
     int16_t usable_w;
-    int16_t total_slots_w;
+    int16_t total_cards_w;
     int16_t play_top;
     int16_t play_bottom;
     int16_t play_h;
+    int16_t action_content_w;
+    int16_t bet_label_w;
+    int16_t cur_x;
     uint8_t i;
 
     if (host_root == NULL ||
@@ -548,28 +612,57 @@ static gm_plugin_result_t create_ui(video_poker_t *self)
         return GM_PLUGIN_ESTATE;
     }
 
+    if (self->ui->font_default != NULL && self->ui->font_get_line_height != NULL) {
+        int32_t measured = self->ui->font_get_line_height(self->ui->font_default);
+        if (measured >= 12 && measured <= 40) {
+            font_h = (int16_t)measured;
+        }
+    }
+
     self->screen_w = (int16_t)display.width;
     self->screen_h = (int16_t)display.height;
     usable_w = (int16_t)(self->screen_w - SIDE_MARGIN * 2);
-    self->slot_w = (int16_t)((usable_w - SLOT_GAP * (int16_t)(VP_SLOT_COUNT - 1U)) /
-                             (int16_t)VP_SLOT_COUNT);
-    if (self->slot_w < MIN_SLOT_W) return GM_PLUGIN_ENOTSUP;
-    if (self->slot_w > 96) self->slot_w = 96;
 
-    total_slots_w = (int16_t)(self->slot_w * (int16_t)VP_SLOT_COUNT +
-                              SLOT_GAP * (int16_t)(VP_SLOT_COUNT - 1U));
-    self->slots_left = (int16_t)((self->screen_w - total_slots_w) / 2);
+    /* Maximize 5 cards across the full usable width */
+    self->card_w = (int16_t)((usable_w - CARD_GAP * (int16_t)(VP_HAND_SIZE - 1U)) /
+                             (int16_t)VP_HAND_SIZE);
+    if (self->card_w < MIN_CARD_W) return GM_PLUGIN_ENOTSUP;
+    total_cards_w = (int16_t)(self->card_w * (int16_t)VP_HAND_SIZE +
+                              CARD_GAP * (int16_t)(VP_HAND_SIZE - 1U));
+    self->cards_left = (int16_t)((self->screen_w - total_cards_w) / 2);
 
-    play_top = (int16_t)(TOP_BAR_Y + TOP_BAR_H + HOLD_BADGE_H + HOLD_BADGE_GAP +
-                         SELECTED_LIFT_Y + 6);
-    play_bottom = (int16_t)(self->screen_h - FOOTER_H - CURSOR_H - 8);
+    /* Compute vertical geometry from measured font height so nothing clips */
+    self->top_bar_h = (int16_t)(font_h + 14);
+    self->hold_top = (int16_t)(TOP_BAR_Y + self->top_bar_h + 2);
+    min_hold_h = (int16_t)(font_h + 6); /* >= 3px padding top & bottom */
+    footer_h = (int16_t)(font_h + 4);
+    self->action_h = (int16_t)(font_h + 14);
+    self->cursor_h = (int16_t)(font_h > 18 ? font_h : 18);
+
+    self->action_y = (int16_t)(self->screen_h - footer_h - self->action_h - 4);
+    play_top = (int16_t)(self->hold_top + min_hold_h + HOLD_BADGE_GAP +
+                         SELECTED_LIFT_Y);
+    play_bottom = (int16_t)(self->action_y - self->cursor_h - 2);
     play_h = (int16_t)(play_bottom - play_top);
     if (play_h < MIN_CARD_H) return GM_PLUGIN_ENOTSUP;
-    self->card_h = play_h > 144 ? 144 : play_h;
-    self->card_y = (int16_t)(play_top + (play_h - self->card_h) / 2);
-    self->deal_h = (int16_t)(self->card_h * 3 / 4);
-    if (self->deal_h < 68) self->deal_h = self->card_h;
-    self->deal_y = (int16_t)(self->card_y + (self->card_h - self->deal_h) / 2);
+    self->card_h = play_h;
+    self->card_y = play_top;
+
+    /* Compute bottom action row geometry: [DEAL]  BET: #  [+5] [-5] [MAX] [MIN] */
+    action_content_w = (int16_t)(usable_w - ACTION_GAP * 5);
+    bet_label_w = (int16_t)((int32_t)action_content_w * bet_label_weight / total_weight);
+    for (i = 0U; i < ACTION_BTN_COUNT; ++i) {
+        self->action_w[i] = (int16_t)((int32_t)action_content_w *
+                                      k_btn_weights[i] / total_weight);
+    }
+    /* Distribute any rounding remainder to DEAL so the row spans usable_w cleanly */
+    {
+        int16_t used = (int16_t)(bet_label_w + ACTION_GAP * 5);
+        for (i = 0U; i < ACTION_BTN_COUNT; ++i) used = (int16_t)(used + self->action_w[i]);
+        if (usable_w > used) {
+            self->action_w[0] = (int16_t)(self->action_w[0] + (usable_w - used));
+        }
+    }
 
     self->ui->obj_clean(host_root);
     clear_ui_pointers(self);
@@ -584,7 +677,7 @@ static gm_plugin_result_t create_ui(video_poker_t *self)
     self->top_bar = self->ui->obj_create(self->root);
     if (self->top_bar == NULL) return GM_PLUGIN_ENOMEM;
     self->ui->obj_set_pos(self->top_bar, SIDE_MARGIN, TOP_BAR_Y);
-    self->ui->obj_set_size(self->top_bar, usable_w, TOP_BAR_H);
+    self->ui->obj_set_size(self->top_bar, usable_w, self->top_bar_h);
     style_box(self, self->top_bar, 0x10U, 0x80U, 1U, 6U);
 
     self->credits_label = self->ui->label_create(self->top_bar);
@@ -600,21 +693,26 @@ static gm_plugin_result_t create_ui(video_poker_t *self)
     set_style(self, self->hand_label, GM_PLUGIN_LVGL_STYLE_TEXT_ALIGN,
               num(GM_PLUGIN_LVGL_TEXT_ALIGN_RIGHT));
 
+    default_font.ptr = self->ui->font_default;
     large_font.ptr = self->ui->font_large != NULL
         ? self->ui->font_large : self->ui->font_default;
 
     /* 5 Playing Cards + HOLD Badges */
     for (i = 0U; i < VP_HAND_SIZE; ++i) {
-        int16_t x = slot_x(self, i);
+        int16_t x = card_x(self, i);
 
         self->hold_badges[i] = self->ui->obj_create(self->root);
         if (self->hold_badges[i] == NULL) return GM_PLUGIN_ENOMEM;
-        self->ui->obj_set_pos(self->hold_badges[i], x,
-                              (int16_t)(self->card_y - HOLD_BADGE_H - HOLD_BADGE_GAP));
-        self->ui->obj_set_size(self->hold_badges[i], self->slot_w, HOLD_BADGE_H);
+        self->ui->obj_set_pos(self->hold_badges[i], x, self->hold_top);
+        self->ui->obj_set_size(self->hold_badges[i], self->card_w,
+                               (int16_t)((self->card_y - HOLD_BADGE_GAP) - self->hold_top));
         style_box(self, self->hold_badges[i], 0xFFU, 0xFFU, 0U, 4U);
         self->hold_labels[i] = self->ui->label_create(self->hold_badges[i]);
         if (self->hold_labels[i] == NULL) return GM_PLUGIN_ENOMEM;
+        if (default_font.ptr != NULL) {
+            set_style(self, self->hold_labels[i], GM_PLUGIN_LVGL_STYLE_TEXT_FONT,
+                      default_font);
+        }
         self->ui->label_set_text(self->hold_labels[i], "HOLD");
         set_style(self, self->hold_labels[i], GM_PLUGIN_LVGL_STYLE_TEXT_COLOR, col(0x00U));
         self->ui->obj_align(self->hold_labels[i], GM_PLUGIN_LVGL_ALIGN_CENTER, 0, 0);
@@ -623,7 +721,7 @@ static gm_plugin_result_t create_ui(video_poker_t *self)
         self->cards[i] = self->ui->obj_create(self->root);
         if (self->cards[i] == NULL) return GM_PLUGIN_ENOMEM;
         self->ui->obj_set_pos(self->cards[i], x, self->card_y);
-        self->ui->obj_set_size(self->cards[i], self->slot_w, self->card_h);
+        self->ui->obj_set_size(self->cards[i], self->card_w, self->card_h);
         style_box(self, self->cards[i], 0x10U, 0x70U, 1U, 6U);
 
         self->card_top_labels[i] = self->ui->label_create(self->cards[i]);
@@ -636,7 +734,9 @@ static gm_plugin_result_t create_ui(video_poker_t *self)
         }
 
         self->ui->obj_align(self->card_top_labels[i],
-                            GM_PLUGIN_LVGL_ALIGN_TOP_LEFT, 6, 4);
+                            GM_PLUGIN_LVGL_ALIGN_TOP_LEFT, 8, 6);
+        set_style(self, self->card_top_labels[i],
+                  GM_PLUGIN_LVGL_STYLE_TEXT_FONT, large_font);
         set_style(self, self->card_top_labels[i],
                   GM_PLUGIN_LVGL_STYLE_TEXT_COLOR, col(0xFFU));
 
@@ -648,7 +748,7 @@ static gm_plugin_result_t create_ui(video_poker_t *self)
                   GM_PLUGIN_LVGL_STYLE_TEXT_COLOR, col(0xFFU));
 
         self->ui->obj_align(self->card_bottom_labels[i],
-                            GM_PLUGIN_LVGL_ALIGN_BOTTOM_RIGHT, -6, -4);
+                            GM_PLUGIN_LVGL_ALIGN_BOTTOM_RIGHT, -8, -6);
         set_style(self, self->card_bottom_labels[i],
                   GM_PLUGIN_LVGL_STYLE_TEXT_COLOR, col(0xD0U));
 
@@ -669,46 +769,65 @@ static gm_plugin_result_t create_ui(video_poker_t *self)
         }
     }
 
-    /* DEAL button (slot 5, rightmost) */
-    self->deal_btn = self->ui->obj_create(self->root);
-    if (self->deal_btn == NULL) return GM_PLUGIN_ENOMEM;
-    self->ui->obj_set_pos(self->deal_btn, slot_x(self, VP_SLOT_DEAL), self->deal_y);
-    self->ui->obj_set_size(self->deal_btn, self->slot_w, self->deal_h);
-    style_box(self, self->deal_btn, 0x20U, 0x90U, 2U, 8U);
+    /* Action row below cards: [DEAL]  BET: #  [+5]  [-5]  [MAX]  [MIN] */
+    cur_x = SIDE_MARGIN;
+    for (i = 0U; i < ACTION_BTN_COUNT; ++i) {
+        if (i == 1U) {
+            /* Place "BET: #" label right between DEAL and +5 */
+            self->bet_label = self->ui->label_create(self->root);
+            if (self->bet_label == NULL) return GM_PLUGIN_ENOMEM;
+            self->ui->obj_set_pos(self->bet_label, cur_x,
+                                  (int16_t)(self->action_y +
+                                            (self->action_h - font_h) / 2));
+            self->ui->obj_set_size(self->bet_label, bet_label_w, font_h);
+            self->ui->label_set_text(self->bet_label, "BET: 5");
+            set_style(self, self->bet_label, GM_PLUGIN_LVGL_STYLE_TEXT_COLOR,
+                      col(0xFFU));
+            set_style(self, self->bet_label, GM_PLUGIN_LVGL_STYLE_TEXT_ALIGN,
+                      num(GM_PLUGIN_LVGL_TEXT_ALIGN_CENTER));
+            cur_x = (int16_t)(cur_x + bet_label_w + ACTION_GAP);
+        }
 
-    self->deal_title = self->ui->label_create(self->deal_btn);
-    self->deal_sub = self->ui->label_create(self->deal_btn);
-    if (self->deal_title == NULL || self->deal_sub == NULL) {
-        return GM_PLUGIN_ENOMEM;
+        self->action_x[i] = cur_x;
+        self->action_btns[i] = self->ui->obj_create(self->root);
+        if (self->action_btns[i] == NULL) return GM_PLUGIN_ENOMEM;
+        self->ui->obj_set_pos(self->action_btns[i], cur_x, self->action_y);
+        self->ui->obj_set_size(self->action_btns[i], self->action_w[i], self->action_h);
+        style_box(self, self->action_btns[i], 0x20U, 0x90U, 2U, 6U);
+
+        self->action_labels[i] = self->ui->label_create(self->action_btns[i]);
+        if (self->action_labels[i] == NULL) return GM_PLUGIN_ENOMEM;
+        self->ui->label_set_text(self->action_labels[i], k_action_names[i]);
+        set_style(self, self->action_labels[i], GM_PLUGIN_LVGL_STYLE_TEXT_COLOR,
+                  col(0xFFU));
+        self->ui->obj_align(self->action_labels[i], GM_PLUGIN_LVGL_ALIGN_CENTER, 0, 0);
+
+        cur_x = (int16_t)(cur_x + self->action_w[i] + ACTION_GAP);
     }
-    self->ui->label_set_text(self->deal_title, "DEAL");
-    set_style(self, self->deal_title, GM_PLUGIN_LVGL_STYLE_TEXT_COLOR, col(0xFFU));
-    self->ui->obj_align(self->deal_title, GM_PLUGIN_LVGL_ALIGN_CENTER, 0, -10);
 
-    self->ui->label_set_text(self->deal_sub, "NEW");
-    set_style(self, self->deal_sub, GM_PLUGIN_LVGL_STYLE_TEXT_COLOR, col(0xB0U));
-    self->ui->obj_align(self->deal_sub, GM_PLUGIN_LVGL_ALIGN_CENTER, 0, 14);
-
-    /* Selection arrow below active slot */
+    /* Selection arrow below cards (hidden when selecting DEAL/bet buttons) */
     self->cursor_label = self->ui->label_create(self->root);
     if (self->cursor_label == NULL) return GM_PLUGIN_ENOMEM;
-    self->ui->obj_set_size(self->cursor_label, self->slot_w, CURSOR_H);
+    self->ui->obj_set_size(self->cursor_label, self->card_w, self->cursor_h);
     self->ui->label_set_text(self->cursor_label, "^");
     set_style(self, self->cursor_label, GM_PLUGIN_LVGL_STYLE_TEXT_COLOR, col(0xFFU));
     set_style(self, self->cursor_label, GM_PLUGIN_LVGL_STYLE_TEXT_ALIGN,
               num(GM_PLUGIN_LVGL_TEXT_ALIGN_CENTER));
 
-    /* Bottom controls hint */
+    /* Bottom controls hint, dynamically sized to fit screen width & height */
     self->help_label = self->ui->label_create(self->root);
     if (self->help_label == NULL) return GM_PLUGIN_ENOMEM;
-    self->ui->obj_set_size(self->help_label, usable_w, FOOTER_H);
+    if (default_font.ptr != NULL) {
+        set_style(self, self->help_label, GM_PLUGIN_LVGL_STYLE_TEXT_FONT, default_font);
+    }
+    self->ui->obj_set_size(self->help_label, usable_w, footer_h);
     self->ui->label_set_long_mode(self->help_label, GM_PLUGIN_LVGL_LABEL_CLIP);
-    self->ui->label_set_text(self->help_label,
-                             "L/R: SELECT  NOD UP: HOLD/DEAL  HOLD: EXIT");
+    self->ui->label_set_text(self->help_label, choose_footer_text(self, usable_w));
     set_style(self, self->help_label, GM_PLUGIN_LVGL_STYLE_TEXT_COLOR, col(0x88U));
     set_style(self, self->help_label, GM_PLUGIN_LVGL_STYLE_TEXT_ALIGN,
               num(GM_PLUGIN_LVGL_TEXT_ALIGN_CENTER));
-    self->ui->obj_align(self->help_label, GM_PLUGIN_LVGL_ALIGN_BOTTOM_MID, 0, -4);
+    self->ui->obj_set_pos(self->help_label, SIDE_MARGIN,
+                          (int16_t)(self->screen_h - footer_h));
 
     /* Long-press exit progress arc */
     self->exit_arc = self->ui->arc_create(self->root);

@@ -6,10 +6,17 @@
 
 #define VP_DECK_SIZE 52U
 #define VP_HAND_SIZE 5U
-#define VP_SLOT_COUNT 6U /* 0..4 = cards, 5 = DEAL button */
 #define VP_SLOT_DEAL 5U
+#define VP_SLOT_BET_PLUS 6U
+#define VP_SLOT_BET_MINUS 7U
+#define VP_SLOT_BET_MAX 8U
+#define VP_SLOT_BET_MIN 9U
+#define VP_SLOT_COUNT 10U /* 0..4 = cards, 5 = Deal, 6..9 = +5, -5, MAX, MIN */
+
 #define VP_START_CREDITS 100U
-#define VP_BET_AMOUNT 5U
+#define VP_MIN_BET 5U
+#define VP_MAX_BET 50U
+#define VP_BET_STEP 5U
 
 typedef enum {
     VP_SUIT_SPADES = 0,
@@ -33,8 +40,8 @@ typedef enum {
 
 typedef enum {
     VP_PHASE_READY = 0,  /* Before first deal */
-    VP_PHASE_HOLD = 1,   /* Initial 5 cards dealt; select holds then DEAL */
-    VP_PHASE_RESULT = 2  /* Final hand evaluated; press DEAL for next hand */
+    VP_PHASE_HOLD = 1,   /* Initial 5 cards dealt; select holds then Deal */
+    VP_PHASE_RESULT = 2  /* Final hand evaluated; press Deal for next hand */
 } vp_phase_t;
 
 typedef struct {
@@ -42,9 +49,10 @@ typedef struct {
     uint8_t deck_pos;
     uint8_t hand[VP_HAND_SIZE];
     bool held[VP_HAND_SIZE];
-    uint8_t cursor; /* 0..4 cards, 5 = DEAL */
+    uint8_t cursor; /* 0..4 cards, 5=Deal, 6=+5, 7=-5, 8=MAX, 9=MIN */
     vp_phase_t phase;
     vp_hand_rank_t current_rank;
+    uint32_t bet;
     uint32_t credits;
     uint32_t last_win;
     uint32_t total_won;
@@ -229,6 +237,7 @@ static inline void vp_init(vp_state_t *state, uint32_t seed)
 {
     uint8_t i;
     state->rng_state = seed != 0U ? seed : UINT32_C(0x504F4B52);
+    state->bet = VP_MIN_BET;
     state->credits = VP_START_CREDITS;
     state->last_win = 0U;
     state->total_won = 0U;
@@ -250,6 +259,30 @@ static inline void vp_move_cursor(vp_state_t *state, int8_t delta)
     state->cursor = (uint8_t)next;
 }
 
+static inline bool vp_adjust_bet(vp_state_t *state, uint8_t slot)
+{
+    uint32_t next = state->bet;
+    if (state->phase == VP_PHASE_HOLD) return false;
+    if (slot == VP_SLOT_BET_PLUS) {
+        next = state->bet + VP_BET_STEP;
+        if (next > VP_MAX_BET) next = VP_MAX_BET;
+    } else if (slot == VP_SLOT_BET_MINUS) {
+        next = state->bet > VP_MIN_BET + VP_BET_STEP
+            ? state->bet - VP_BET_STEP : VP_MIN_BET;
+    } else if (slot == VP_SLOT_BET_MAX) {
+        next = VP_MAX_BET;
+    } else if (slot == VP_SLOT_BET_MIN) {
+        next = VP_MIN_BET;
+    } else {
+        return false;
+    }
+    if (next < VP_MIN_BET) next = VP_MIN_BET;
+    if (next > VP_MAX_BET) next = VP_MAX_BET;
+    if (next == state->bet) return false;
+    state->bet = next;
+    return true;
+}
+
 /* Returns true if game state changed. */
 static inline bool vp_activate_cursor(vp_state_t *state, uint32_t entropy)
 {
@@ -260,12 +293,18 @@ static inline bool vp_activate_cursor(vp_state_t *state, uint32_t entropy)
         return true;
     }
 
-    /* Cursor is on DEAL button (slot 5). */
+    if (state->cursor >= VP_SLOT_BET_PLUS && state->cursor <= VP_SLOT_BET_MIN) {
+        return vp_adjust_bet(state, state->cursor);
+    }
+
+    /* Cursor is on Deal button (slot 5). */
     if (state->phase == VP_PHASE_READY || state->phase == VP_PHASE_RESULT) {
-        if (state->credits < VP_BET_AMOUNT) {
+        if (state->bet < VP_MIN_BET) state->bet = VP_MIN_BET;
+        if (state->bet > VP_MAX_BET) state->bet = VP_MAX_BET;
+        if (state->credits < state->bet) {
             state->credits = VP_START_CREDITS;
         }
-        state->credits -= VP_BET_AMOUNT;
+        state->credits -= state->bet;
         state->last_win = 0U;
         vp_shuffle_deck(state, entropy);
         for (i = 0U; i < VP_HAND_SIZE; ++i) {
@@ -286,7 +325,7 @@ static inline bool vp_activate_cursor(vp_state_t *state, uint32_t entropy)
         state->held[i] = false;
     }
     state->current_rank = vp_evaluate_hand(state->hand);
-    state->last_win = vp_payout_for_rank(state->current_rank, VP_BET_AMOUNT);
+    state->last_win = vp_payout_for_rank(state->current_rank, state->bet);
     state->credits += state->last_win;
     state->total_won += state->last_win;
     state->phase = VP_PHASE_RESULT;
