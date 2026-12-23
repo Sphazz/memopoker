@@ -1,0 +1,13 @@
+# MemoMind SDK checkout (not tracked in this standalone plugin repo)
+plugin-open-platform-main/
+
+# Build outputs
+.build/
+video_poker/.build/
+*.o
+*.obj
+*.su
+*.elf
+*.gmp
+*.review.json
+*.review-source.enc
